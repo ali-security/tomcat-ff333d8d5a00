@@ -18,7 +18,11 @@ package org.apache.catalina.core;
 
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 
@@ -31,10 +35,14 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.Wrapper;
+import org.apache.catalina.authenticator.BasicAuthenticator;
+import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.ExceptionUtils;
 import org.apache.tomcat.util.buf.ByteChunk;
+import org.apache.tomcat.util.descriptor.web.LoginConfig;
 
 public class TestApplicationHttpRequest extends TomcatBaseTest {
 
@@ -352,6 +360,97 @@ public class TestApplicationHttpRequest extends TomcatBaseTest {
             } else {
                 pw.print("OK");
             }
+        }
+    }
+
+
+    @Test
+    public void testSecurityRoleRefForward() throws Exception {
+        doTestSecurityRoleRef(true);
+    }
+
+
+    @Test
+    public void testSecurityRoleRefInclude() throws Exception {
+        doTestSecurityRoleRef(false);
+    }
+
+
+    private void doTestSecurityRoleRef(boolean forward) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = getProgrammaticRootContext();
+
+        TesterMapRealm realm = new TesterMapRealm();
+        realm.addUser("user", "pwd");
+        realm.addUserRole("user", "granted");
+        ctx.setRealm(realm);
+        ctx.setLoginConfig(new LoginConfig("BASIC", null, null, null));
+        ctx.getPipeline().addValve(new BasicAuthenticator());
+        ctx.setPreemptiveAuthentication(true);
+
+        Wrapper source = Tomcat.addServlet(ctx, "source", new RoleRefDispatchServlet("/target", forward));
+        source.addSecurityReference("sourceAlias", "granted");
+        ctx.addServletMappingDecoded("/source", "source");
+
+        Wrapper target = Tomcat.addServlet(ctx, "target", new RoleRefCheckServlet());
+        target.addSecurityReference("targetAlias", "granted");
+        ctx.addServletMappingDecoded("/target", "target");
+
+        tomcat.start();
+
+        Map<String,List<String>> reqHead = new HashMap<>();
+        List<String> auth = new ArrayList<>();
+        auth.add("Basic " + Base64.getEncoder().encodeToString("user:pwd".getBytes(StandardCharsets.ISO_8859_1)));
+        reqHead.put("Authorization", auth);
+
+        ByteChunk response = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/source", response, reqHead, null);
+
+        Assert.assertEquals(200, rc);
+        Assert.assertEquals("target=true,source=false", response.toString());
+    }
+
+
+    private static class RoleRefDispatchServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        private final String target;
+        private final boolean forward;
+
+        RoleRefDispatchServlet(String target, boolean forward) {
+            this.target = target;
+            this.forward = forward;
+        }
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            if (forward) {
+                req.getRequestDispatcher(target).forward(req, resp);
+            } else {
+                resp.setContentType("text/plain");
+                resp.setCharacterEncoding("UTF-8");
+                req.getRequestDispatcher(target).include(req, resp);
+            }
+        }
+    }
+
+
+    private static class RoleRefCheckServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.setContentType("text/plain");
+            resp.setCharacterEncoding("UTF-8");
+            PrintWriter pw = resp.getWriter();
+            pw.print("target=" + req.isUserInRole("targetAlias"));
+            pw.print(",source=" + req.isUserInRole("sourceAlias"));
         }
     }
 }
